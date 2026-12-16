@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,7 +16,8 @@ from groq import Groq
 from pydantic import BaseModel, Field
 from sentence_transformers import SentenceTransformer
 
-from .groq_generation import GroqGenerationError, generate_text
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from groq_generation import GroqGenerationError, generate_text
 
 
 PROJECT_FOLDER = Path(__file__).resolve().parent.parent
@@ -23,11 +25,6 @@ load_dotenv(PROJECT_FOLDER / ".env")
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Evrostos AI Chatbot API")
-
-# Serve frontend static files (HTML, CSS, JS)
-frontend_dir = PROJECT_FOLDER / "src" / "frontend"
-if frontend_dir.exists():
-    app.mount("/", StaticFiles(directory=str(frontend_dir), html=True), name="frontend")
 
 cors_origins = [
     origin.strip()
@@ -305,11 +302,6 @@ response. Return plain text only.
 """
 
 
-@app.get("/")
-def home():
-    return {"message": "Evrostos AI Chatbot API is running!"}
-
-
 @app.get("/health")
 def health():
     return {
@@ -426,3 +418,9 @@ def chat(request: ChatRequest):
 
     clean_answer = strip_markdown(answer)
     return {"answer": clean_answer, "sources": sources}
+
+
+# Serve frontend static files (HTML, CSS, JS) - mounted AFTER API routes
+frontend_dir = PROJECT_FOLDER / "src" / "frontend"
+if frontend_dir.exists():
+    app.mount("/", StaticFiles(directory=str(frontend_dir), html=True), name="frontend")
