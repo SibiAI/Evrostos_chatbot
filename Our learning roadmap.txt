@@ -1,0 +1,22 @@
+Our learning roadmap
+1. Completed
+   Understand sitemap and XML
+2. Now
+   Web crawling using Requests and BeautifulSoup
+3. Next
+   Extract URLs from sitemap and crawl multiple pages
+4. Upcoming
+   Clean text and remove unnecessary content
+5. Upcoming
+   Chunking, embeddings and ChromaDB
+6. Upcoming
+   Build the RAG chatbot
+Important 
+how to do chuncking = retrieval evaluation 
+We have set it like this
+chunk_id	Unique identification across the whole dataset
+chunk_number	Position within one webpage
+page_title	Name of the webpage
+source_url	Original webpage link
+content	Actual text stored in the chunk
+These IDs are metadata. They are not sent as the actual meaning of the text to the embedding model. The content is what we convert into embeddings.
