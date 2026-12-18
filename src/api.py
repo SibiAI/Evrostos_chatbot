@@ -4,6 +4,8 @@ import logging
 import os
 import re
 import sys
+import tempfile
+from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -301,6 +303,24 @@ Do NOT use markdown formatting, asterisks, bold (**), or italics (*) in your
 response. Return plain text only.
 """
 
+CONVERSATIONAL_PROMPT = SYSTEM_PROMPT + """
+
+For a brief greeting or conversational pleasantry, respond naturally and
+concisely without needing website context. Do not introduce factual claims
+about Evrostos Health unless the user asks for them.
+"""
+
+
+def is_conversational_greeting(query: str) -> bool:
+    normalized_query = re.sub(r"[.!?,\s]+", " ", query.lower()).strip()
+    return bool(
+        re.fullmatch(
+            r"(?:hi|hello|hey|good morning|good afternoon|good evening)"
+            r"(?: evie)?(?: how are you)?",
+            normalized_query,
+        )
+    )
+
 
 @app.get("/health")
 def health():
@@ -332,8 +352,13 @@ def chat(request: ChatRequest):
             "sources": [],
         }
 
-    retrieved, sources = retrieve(query)
-    if not retrieved:
+    conversational_greeting = is_conversational_greeting(query)
+    if conversational_greeting:
+        retrieved, sources = [], []
+    else:
+        retrieved, sources = retrieve(query)
+
+    if not retrieved and not conversational_greeting:
         return {
             "answer": (
                 "We couldn't find that information in our current knowledge "
@@ -363,12 +388,18 @@ def chat(request: ChatRequest):
             client=groq_client,
             model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
             messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {
+                    "role": "system",
+                    "content": CONVERSATIONAL_PROMPT
+                    if conversational_greeting
+                    else SYSTEM_PROMPT,
+                },
                 {
                     "role": "user",
                     "content": (
-                        f"Website context:\n{context}\n\n"
-                        f"User question:\n{query}"
+                        f"User message:\n{query}"
+                        if conversational_greeting
+                        else f"Website context:\n{context}\n\nUser question:\n{query}"
                     ),
                 },
             ],
@@ -418,6 +449,219 @@ def chat(request: ChatRequest):
 
     clean_answer = strip_markdown(answer)
     return {"answer": clean_answer, "sources": sources}
+
+
+class CustomerLookupRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=160)
+    dob: str = Field(min_length=1, max_length=32)
+
+
+class CustomerUpdateRequest(CustomerLookupRequest):
+    updates: dict[str, str] = Field(min_length=1)
+
+
+def normalize_phone(value: str) -> str:
+    return re.sub(r"\D", "", value)
+
+
+def normalize_customer_dob(value: str) -> str | None:
+    cleaned = value.strip()
+    for date_format in ("%Y-%m-%d", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(cleaned, date_format).date().isoformat()
+        except ValueError:
+            continue
+    try:
+        return date.fromisoformat(cleaned[:10]).isoformat()
+    except ValueError:
+        return None
+
+
+def customer_profile(record: dict) -> dict:
+    return {
+        "id": record.get("id"),
+        "name": record.get("name"),
+        "image": record.get("profile_image", record.get("image")),
+        "email": record.get("email"),
+        "country_code": record.get("country_code"),
+        "phone_number": record.get("phone_number", record.get("phone")),
+        "gender": record.get("gender"),
+        "dob": record.get("dob"),
+        "user_type": record.get("user_type"),
+        "status": record.get("status"),
+        "is_available": record.get("is_available"),
+    }
+
+
+def customer_records(document):
+    if isinstance(document, dict):
+        if isinstance(document.get("data"), dict):
+            return [document["data"]]
+        if isinstance(document.get("customers"), list):
+            return document["customers"]
+        return [document]
+    return document if isinstance(document, list) else None
+
+
+def verified_customer(records, query: str, dob: str):
+    query = query.strip()
+    normalized_dob = normalize_customer_dob(dob)
+    if normalized_dob is None:
+        raise HTTPException(status_code=422, detail="Enter a valid date of birth.")
+
+    query_is_email = "@" in query
+    normalized_query = query.lower() if query_is_email else normalize_phone(query)
+    if not normalized_query:
+        raise HTTPException(
+            status_code=422,
+            detail="Enter a valid registered email address or phone number.",
+        )
+
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        email = str(record.get("email", "")).strip()
+        phone_number = str(record.get("phone_number", record.get("phone", ""))).strip()
+        country_code = str(record.get("country_code", "")).strip()
+        phone_values = {
+            normalize_phone(phone_number),
+            normalize_phone(f"{country_code}{phone_number}"),
+        }
+        matches = (
+            email.lower() == normalized_query
+            if query_is_email
+            else normalized_query in phone_values
+        )
+        if matches and normalize_customer_dob(str(record.get("dob", ""))) == normalized_dob:
+            return record
+    return None
+
+
+@app.post("/customer/lookup")
+def lookup_customer(request: CustomerLookupRequest):
+    customer_file = PROJECT_FOLDER / "data" / "customer_data.json"
+    try:
+        with open(customer_file, "r", encoding="utf-8") as file:
+            document = json.load(file)
+    except (FileNotFoundError, json.JSONDecodeError) as exc:
+        logger.error("Customer lookup data is unavailable: %s", customer_file)
+        raise HTTPException(
+            status_code=503,
+            detail="Customer lookup is temporarily unavailable.",
+        ) from exc
+
+    records = customer_records(document)
+    if records is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Customer lookup data has an unsupported format.",
+        )
+    record = verified_customer(records, request.query, request.dob)
+    return {
+        "found": record is not None,
+        "customer": customer_profile(record) if record is not None else None,
+    }
+
+
+@app.post("/customer/update")
+def update_customer(request: CustomerUpdateRequest):
+    allowed_fields = {"name", "email", "phone_number", "gender", "dob", "profile_image"}
+    unsupported_fields = set(request.updates) - allowed_fields
+    if unsupported_fields:
+        raise HTTPException(
+            status_code=422,
+            detail="Only name, email, phone number, gender, date of birth, and profile image can be changed.",
+        )
+
+    customer_file = PROJECT_FOLDER / "data" / "customer_data.json"
+    try:
+        with open(customer_file, "r", encoding="utf-8") as file:
+            document = json.load(file)
+    except (FileNotFoundError, json.JSONDecodeError) as exc:
+        logger.error("Customer lookup data is unavailable: %s", customer_file)
+        raise HTTPException(
+            status_code=503,
+            detail="Customer lookup is temporarily unavailable.",
+        ) from exc
+
+    records = customer_records(document)
+    if records is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Customer lookup data has an unsupported format.",
+        )
+
+    record = verified_customer(records, request.query, request.dob)
+    if record is None:
+        return {"found": False, "customer": None}
+
+    updates = {}
+    for field, raw_value in request.updates.items():
+        value = raw_value.strip()
+        if field == "name":
+            if not value or len(value) > 100:
+                raise HTTPException(status_code=422, detail="Enter a name up to 100 characters.")
+        elif field == "email":
+            if len(value) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
+                raise HTTPException(status_code=422, detail="Enter a valid email address.")
+            value = value.lower()
+        elif field == "phone_number":
+            digits = normalize_phone(value)
+            if not 7 <= len(digits) <= 15:
+                raise HTTPException(status_code=422, detail="Enter a valid phone number.")
+        elif field == "gender":
+            if not value or len(value) > 32:
+                raise HTTPException(status_code=422, detail="Enter a valid gender value.")
+        elif field == "dob":
+            normalized_dob = normalize_customer_dob(value)
+            if normalized_dob is None or date.fromisoformat(normalized_dob) > date.today():
+                raise HTTPException(status_code=422, detail="Enter a valid date of birth.")
+            value = normalized_dob
+        elif field == "profile_image" and value:
+            image_url = urlsplit(value)
+            if (
+                image_url.scheme != "https"
+                or not image_url.hostname
+                or image_url.username is not None
+                or image_url.password is not None
+            ):
+                raise HTTPException(status_code=422, detail="Profile image must be an HTTPS URL.")
+        updates[field] = value
+
+    field_names = {
+        "phone_number": "phone_number" if "phone_number" in record else "phone",
+        "profile_image": "profile_image" if "profile_image" in record else "image",
+    }
+    for field, value in updates.items():
+        record[field_names.get(field, field)] = value
+
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(customer_file.parent),
+            prefix=".customer_data.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = temporary_file.name
+            json.dump(document, temporary_file, ensure_ascii=False, indent=4)
+            temporary_file.write("\n")
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+        os.replace(temporary_path, customer_file)
+    except OSError as exc:
+        logger.exception("Could not save customer profile updates.")
+        raise HTTPException(
+            status_code=500,
+            detail="Customer profile changes could not be saved.",
+        ) from exc
+    finally:
+        if temporary_path and os.path.exists(temporary_path):
+            os.unlink(temporary_path)
+
+    return {"found": True, "customer": customer_profile(record)}
 
 
 # Serve frontend static files (HTML, CSS, JS) - mounted AFTER API routes

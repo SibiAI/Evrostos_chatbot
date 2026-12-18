@@ -5,11 +5,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="evrostos-chat-api" content="/chat">
+    <meta name="evrostos-customer-api" content="/customer/lookup">
+    <meta name="evrostos-customer-update-api" content="/customer/update">
     <title>Evie | Evrostos Health</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;500;600&family=Poppins:wght@600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=20261218-3">
 </head>
 <body>
     <button id="chat-launcher" class="chat-launcher" type="button"
@@ -17,7 +16,7 @@
             aria-expanded="false">
         <span class="launcher-label">Ask Evie</span>
         <span class="launcher-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M12 3a8 8 0 0 0-7.9 9.3A8.2 8.2 0 0 0 6.7 17l-.6 3.1 3.1-1.6c.9.3 1.8.5 2.8.5a8 8 0 1 0 0-16Zm-3.5 9.2a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4Zm3.5 0a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4Zm3.5 0a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4Z"/></svg>
+            <svg viewBox="0 0 24 24"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/><path d="M8 10h8M8 14h5"/></svg>
         </span>
     </button>
 
@@ -25,57 +24,86 @@
          aria-modal="true" aria-labelledby="chat-title">
         <header class="chat-header">
             <div class="brand">
-                <img class="brand-logo"
-                     src="https://evrostoshealth.com/assets/images/evrostoshealth-logo.png"
-                     alt="Evrostos Health">
+                <div class="brand-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="M12 21s-7-4.35-7-10.5A4.5 4.5 0 0 1 12 7a4.5 4.5 0 0 1 7 3.5C19 16.65 12 21 12 21z"/><path d="M12 9v7M8.5 12.5h7"/></svg>
+                </div>
                 <div class="brand-copy">
                     <h1 id="chat-title">Evie</h1>
-                    <p><span class="online-dot"></span> Evrostos Health assistant</p>
+                    <p><span class="online-dot"></span> <span>Evrostos Health</span> <span class="assistant-label">AI Assistant</span></p>
                 </div>
             </div>
-            <button id="close-chat" class="close-button" type="button"
-                    aria-label="Close Evie assistant">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-            </button>
+            <div class="header-actions">
+                <button id="about-evie" class="header-button header-button--text" type="button"
+                        aria-label="Explore Evie">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>
+                    <span>Explore Evie</span>
+                </button>
+                <button id="customer-lookup" class="header-button header-button--text" type="button"
+                        aria-label="Look up a customer">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/></svg>
+                    <span>Customer lookup</span>
+                </button>
+                <button id="minimize-chat" class="header-button" type="button"
+                        aria-label="Minimize chat">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+                </button>
+                <button id="close-chat" class="header-button header-button--close" type="button"
+                        aria-label="Close Evie assistant">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                </button>
+            </div>
         </header>
 
         <main class="chat-main" id="chat-main">
             <div class="welcome-section" id="welcome-section">
-                <div class="welcome-mark" aria-hidden="true">
-                    <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0-8.9 10.5A9.2 9.2 0 0 0 6.9 19l-.7 3.1 3.4-1.7c.8.3 1.6.4 2.4.4a9 9 0 1 0 0-18Z"/></svg>
+                <div class="welcome-avatar" aria-hidden="true">
+                    <span class="avatar-letter">E</span>
+                    <span class="welcome-status"></span>
                 </div>
-                <p class="eyebrow">YOUR EVROSTOS HEALTH ASSISTANT</p>
-                <h2>Hi, I'm Evi!<br><span>Welcome to Evrostos Health.</span></h2>
-                <p class="welcome-description">
-                    How can I help you today? Ask about Evrostos services,
-                    chronic care management, remote monitoring, billing, or practice support.
+                <h2 class="welcome-heading">Hello! I'm Evie.</h2>
+                <p class="welcome-subheading">
+                    Your Evrostos Health assistant for healthcare services, patient support solutions, billing, and provider resources.
                 </p>
-                <div class="suggestions" aria-label="Suggested questions">
-                    <button class="suggestion" type="button">What does Evrostos Health do?</button>
-                    <button class="suggestion" type="button">What is Chronic Care Management?</button>
-                    <button class="suggestion" type="button">Does Evrostos provide RCM services?</button>
+                <div class="suggestion-cards" aria-label="Suggested questions">
+                    <button class="suggestion-card" type="button" data-question="What services does Evrostos Health provide?">
+                        <span class="suggestion-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24"><path d="M12 21s-7-4.35-7-10.5A4.5 4.5 0 0 1 12 7a4.5 4.5 0 0 1 7 3.5C19 16.65 12 21 12 21z"/><path d="M12 9v7M8.5 12.5h7"/></svg>
+                        </span>
+                        <span class="suggestion-text">What services does Evrostos provide?</span>
+                    </button>
+                    <button class="suggestion-card" type="button" data-question="Tell me about remote patient monitoring">
+                        <span class="suggestion-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="3"/><path d="M10 18h4M9 7h6M12 10v3"/></svg>
+                        </span>
+                        <span class="suggestion-text">Tell me about remote patient monitoring</span>
+                    </button>
+                    <button class="suggestion-card" type="button" data-question="How can Evrostos support healthcare providers?">
+                        <span class="suggestion-icon" aria-hidden="true">
+                            <svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M16 11h6"/></svg>
+                        </span>
+                        <span class="suggestion-text">How can Evrostos support healthcare providers?</span>
+                    </button>
                 </div>
             </div>
+
             <div id="chat-box" class="chat-box" aria-live="polite"
                  aria-label="Chat conversation"></div>
         </main>
 
         <footer class="chat-footer">
             <form id="chat-form" autocomplete="off">
-                <label class="sr-only" for="user-input">Message Evie</label>
-                <input type="text" id="user-input" name="question"
-                       maxlength="800" placeholder="Ask about Evrostos..."
-                       autocomplete="off" required>
-                <button type="button" id="mic-button" aria-label="Use voice input" aria-pressed="false" title="Click to speak">
-                    <svg viewBox="0 0 24 24" aria-hidden="true" class="mic-icon"><path d="M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3z"/><path d="M9 15h6v2H9z"/></svg>
-                </button>
-                <button type="submit" id="send-button" aria-label="Send message">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 4 17 8-17 8 3-8-3-8Zm3.5 8H21"/></svg>
-                </button>
+                <div class="input-wrapper">
+                    <textarea id="user-input" name="question" rows="1"
+                              maxlength="800" placeholder="Ask Evie about Evrostos Health..."
+                              aria-label="Message Evie" autocomplete="off"></textarea>
+                    <button type="submit" id="send-button" class="input-button input-button--send" aria-label="Send message">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                    </button>
+                </div>
             </form>
-            <p class="footer-note">Evie by Evrostos Health · Website knowledge only</p>
+            <p class="footer-note">Evie can make mistakes. Verify important information.</p>
         </footer>
     </section>
-    <script src="script.js"></script>
+    <script src="script.js?v=20261218-5"></script>
 </body>
 </html>

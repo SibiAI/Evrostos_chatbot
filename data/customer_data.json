@@ -1,0 +1,18 @@
+{
+    "success": "1",
+    "status": "200",
+    "message": "Data found",
+    "data": {
+        "id": "8",
+        "name": "Sanjay Dhamecha",
+        "profile_image": "https://cos-api.evrostoshealth.com/uploads/2026/12/be3c870ffb992203c062b7a365d38f03.jpg",
+        "email": "sanjay@evrostoshealth.com",
+        "country_code": "",
+        "phone_number": "8347519769",
+        "gender": "Male",
+        "dob": "1993-06-12",
+        "user_type": "Employee",
+        "status": "active",
+        "is_available": "1"
+    }
+}
