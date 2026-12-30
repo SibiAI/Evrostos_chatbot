@@ -446,127 +446,56 @@ a:focus-visible {
 .feedback-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; }
 .feedback-status { color: var(--muted); font-size: 10px; }
 
-.customer-card {
+.contact-panel {
     width: min(520px, 100%);
+    align-self: flex-start;
     margin: 6px 0 0 39px;
     border: 1px solid var(--line);
     border-radius: 12px;
     background: var(--surface);
-    overflow: hidden;
-}
-.customer-card__header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 13px 14px;
-    border-bottom: 1px solid var(--line);
-}
-.customer-card__identity { min-width: 0; display: flex; align-items: center; gap: 10px; }
-.customer-card__title { color: var(--navy); font-size: 13px; font-weight: 800; }
-.customer-status {
-    flex: 0 0 auto;
-    border-radius: 999px;
-    padding: 5px 9px;
-    background: #edf8f5;
-    color: var(--success);
-    font-size: 10px;
-    font-weight: 800;
-}
-.customer-image {
-    width: 42px;
-    height: 42px;
-    flex: 0 0 42px;
-    border: 1px solid var(--line);
-    border-radius: 50%;
-    background: var(--canvas);
-    object-fit: cover;
-}
-.customer-card__grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
     padding: 14px;
 }
-.customer-field { min-width: 0; }
-.customer-field--wide { grid-column: 1 / -1; }
-.customer-label { display: block; margin-bottom: 3px; color: var(--muted); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
-.customer-value { display: block; color: var(--navy); font-size: 13px; overflow-wrap: anywhere; }
-.customer-card__actions { display: flex; justify-content: flex-end; gap: 8px; padding: 0 14px 14px; }
-.customer-edit-button,
-.customer-cancel-button,
-.customer-save-button {
-    min-height: 36px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 0 12px;
-    background: var(--surface);
-    color: var(--navy);
-    font-size: 12px;
-    font-weight: 700;
-}
-.customer-edit-button:hover,
-.customer-cancel-button:hover { border-color: #b8c9d8; background: #f8fafc; }
-.customer-save-button { border-color: var(--navy); background: var(--navy); color: #fff; }
-.customer-save-button:hover:not(:disabled) { background: #173c5f; }
-.customer-save-button:disabled { opacity: .6; cursor: wait; }
-.customer-edit-form { border-top: 1px solid var(--line); padding-top: 14px; }
-.customer-edit-form[hidden] { display: none; }
-.customer-edit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; padding: 0 14px 14px; }
-.customer-edit-field { min-width: 0; }
-.customer-edit-field label { display: block; margin-bottom: 4px; color: var(--muted); font-size: 11px; font-weight: 700; }
-.customer-edit-field input {
+.contact-form { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
+.contact-form label { display: block; min-width: 0; color: var(--muted); font-size: 11px; font-weight: 700; }
+.contact-form input,
+.contact-form select,
+.contact-form textarea {
     width: 100%;
     min-width: 0;
-    height: 38px;
+    min-height: 38px;
+    margin-top: 4px;
     border: 1px solid var(--line);
     border-radius: 8px;
-    padding: 0 9px;
+    padding: 8px 10px;
     background: #fff;
     color: var(--navy);
+    font: inherit;
     font-size: 13px;
 }
-.customer-edit-field input:focus { border-color: var(--blue); outline: 3px solid rgba(23, 126, 166, .12); }
-.customer-edit-status { min-height: 16px; margin: -5px 14px 12px; color: var(--muted); font-size: 11px; }
-.customer-edit-status:not(:empty) { color: var(--success); }
-.customer-edit-status[role="alert"] { color: var(--danger); }
-
-.lookup-panel {
-    width: min(520px, 100%);
-    align-self: flex-start;
-    margin-left: 39px;
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: var(--surface);
-    padding: 14px;
-}
-.lookup-panel h3 { margin: 0 0 5px; color: var(--navy); font-size: 14px; }
-.lookup-panel p { margin: 0 0 12px; color: var(--muted); font-size: 12px; line-height: 1.5; }
-.lookup-form { display: flex; gap: 8px; }
-.lookup-input {
-    min-width: 0;
-    flex: 1;
-    height: 42px;
-    border: 1px solid var(--line);
-    border-radius: 9px;
-    padding: 0 11px;
-    color: var(--navy);
-    background: #fff;
-}
-.lookup-input:focus { border-color: var(--blue); }
-.lookup-submit {
-    height: 42px;
+.contact-form textarea { resize: vertical; }
+.contact-form input:focus,
+.contact-form select:focus,
+.contact-form textarea:focus { border-color: var(--blue); outline: 3px solid rgba(23, 126, 166, .12); }
+.contact-form .contact-message,
+.contact-form .contact-consent,
+.contact-form .contact-submit,
+.contact-form .contact-error { grid-column: 1 / -1; }
+.contact-form .contact-consent { display: flex; align-items: flex-start; gap: 8px; line-height: 1.5; }
+.contact-form .contact-consent input { width: auto; min-height: 0; margin: 2px 0 0; }
+.contact-submit {
+    justify-self: end;
+    min-height: 38px;
     border: 0;
-    border-radius: 9px;
-    padding: 0 13px;
+    border-radius: 8px;
+    padding: 0 14px;
     background: var(--navy);
     color: #fff;
     font-size: 12px;
     font-weight: 800;
 }
-.lookup-submit:disabled { opacity: .55; cursor: wait; }
-.lookup-error { display: none; margin-top: 8px !important; color: var(--danger) !important; }
-.lookup-error.visible { display: block; }
+.contact-submit:disabled { opacity: .55; cursor: wait; }
+.contact-error { display: none; margin: 0; color: var(--danger); font-size: 12px; }
+.contact-error:not(:empty) { display: block; }
 
 .chat-footer {
     flex: 0 0 auto;
@@ -666,12 +595,8 @@ a:focus-visible {
     .bot-avatar { width: 28px; height: 28px; flex-basis: 28px; border-radius: 8px; }
     .bot-message { gap: 7px; }
     .message-bubble { padding: 10px 12px; font-size: 14px; }
-    .customer-card, .lookup-panel { margin-left: 35px; }
-    .customer-card__grid { grid-template-columns: 1fr; }
-    .customer-field--wide { grid-column: auto; }
-    .customer-edit-grid { grid-template-columns: 1fr; }
-    .customer-card__header { align-items: flex-start; }
-    .lookup-form { flex-direction: column; }
+    .contact-panel { margin-left: 35px; }
+    .contact-form { grid-template-columns: 1fr; }
     .lookup-submit { width: 100%; }
     .chat-footer { padding: 8px 12px 7px; }
     #chat-form { width: 100%; }

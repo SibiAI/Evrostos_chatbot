@@ -5,7 +5,12 @@ pydantic==2.12.5
 sentence-transformers==6.3.0
 faiss-cpu==1.16.1
 groq==1.7.0
-gradio==6.33.0
+gradio==6.34.0
+httpx==0.29.0
+redis==6.4.0
+requests==2.34.2
+beautifulsoup4==4.15.0
+pytest==9.2.0
 
 --extra-index-url https://pytorch.org
 torch

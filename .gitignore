@@ -2,5 +2,13 @@
 .env.*
 !.env.example
 __pycache__/
+*.py[cod]
+*.log
+coverage/
+.coverage
+.pytest_cache/
+.quarantine/
 venv/
 .venv/
+data/chatbot.db
+data/chatbot.db-*

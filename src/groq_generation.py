@@ -97,7 +97,8 @@ def _retry_delay(attempt: int) -> None:
     time.sleep(delay)
 
 
-def generate_text(client, model: str, messages, temperature: float, max_tokens: int) -> str:
+def generate_text(client, model: str, messages, temperature: float, max_tokens: int,
+                  return_usage: bool = False):
     for attempt in range(1, MAX_ATTEMPTS + 1):
         caught_exception = None
         try:
@@ -148,7 +149,33 @@ def generate_text(client, model: str, messages, temperature: float, max_tokens: 
             raise GroqGenerationError("provider_error") from exc
         else:
             try:
-                return _completion_text(response)
+                text = _completion_text(response)
+                usage = getattr(response, "usage", None)
+                if return_usage:
+                    prompt_tokens = (
+                        usage.get("prompt_tokens")
+                        if isinstance(usage, Mapping)
+                        else getattr(usage, "prompt_tokens", None)
+                    )
+                    completion_tokens = (
+                        usage.get("completion_tokens")
+                        if isinstance(usage, Mapping)
+                        else getattr(usage, "completion_tokens", None)
+                    )
+                    total_tokens = (
+                        usage.get("total_tokens")
+                        if isinstance(usage, Mapping)
+                        else getattr(usage, "total_tokens", None)
+                    )
+                    return (
+                        text,
+                        {
+                            "prompt_tokens": prompt_tokens,
+                            "completion_tokens": completion_tokens,
+                            "total_tokens": total_tokens,
+                        },
+                    )
+                return text
             except _InvalidCompletion as exc:
                 logger.warning(
                     "Groq returned no usable completion (attempt=%d/%d, choices=%d, "

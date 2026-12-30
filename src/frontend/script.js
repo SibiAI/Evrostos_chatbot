@@ -3,7 +3,7 @@ const overlay = document.getElementById("chat-overlay");
 const closeButton = document.getElementById("close-chat");
 const minimizeButton = document.getElementById("minimize-chat");
 const aboutButton = document.getElementById("about-evie");
-const customerLookupButton = document.getElementById("customer-lookup");
+const contactUsButton = document.getElementById("contact-us");
 const chatForm = document.getElementById("chat-form");
 const userInput = document.getElementById("user-input");
 const chatBox = document.getElementById("chat-box");
@@ -11,8 +11,13 @@ const sendButton = document.getElementById("send-button");
 const welcomeSection = document.getElementById("welcome-section");
 
 const apiUrl = document.querySelector('meta[name="evrostos-chat-api"]')?.content || "/chat";
-const customerApiUrl = document.querySelector('meta[name="evrostos-customer-api"]')?.content || "/customer/lookup";
-const customerUpdateApiUrl = document.querySelector('meta[name="evrostos-customer-update-api"]')?.content || "/customer/update";
+const chatStreamUrl = "/chat/stream";
+
+let chatSessionId = sessionStorage.getItem("evrostos-chat-session");
+if (!chatSessionId) {
+    chatSessionId = (crypto.randomUUID ? crypto.randomUUID() : `session-${Date.now()}`);
+    sessionStorage.setItem("evrostos-chat-session", chatSessionId);
+}
 
 let isProcessing = false;
 let exploreShown = false;
@@ -148,7 +153,7 @@ function appendUserMessage(text) {
     if (stick) scrollToLatest(true);
 }
 
-function createFeedbackBar() {
+function createFeedbackBar(messageId) {
     const feedbackBar = document.createElement("div");
     feedbackBar.className = "feedback-bar";
     let given = false;
@@ -169,6 +174,17 @@ function createFeedbackBar() {
             button.disabled = false;
             button.classList.add("selected");
             status.textContent = "Thanks";
+            if (messageId) {
+                fetch("/feedback", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        message_id: messageId,
+                        session_id: chatSessionId,
+                        rating: index === 0 ? "helpful" : "not_helpful"
+                    })
+                }).catch(() => {});
+            }
         });
         feedbackBar.appendChild(button);
     });
@@ -245,7 +261,7 @@ function appendBotMessage(text, options = {}) {
 
     message.append(avatar, content);
     chatBox.appendChild(message);
-    if (options.feedback) chatBox.appendChild(createFeedbackBar());
+    if (options.feedback) chatBox.appendChild(createFeedbackBar(options.messageId));
     if (stick) scrollToLatest(true);
     return content;
 }
@@ -287,26 +303,129 @@ userInput.addEventListener("keydown", (event) => {
     }
 });
 
-function isCustomerDetailsRequest(question) {
-    const normalized = question
-        .toLowerCase()
-        .replace(/[^\w\s]/g, " ")
-        .replace(/\s+/g, " ")
-        .trim();
+function isContactIntent(question) {
+    return /\b(interest(?:ed)?|contact(?:\s+me|\s+the\s+team)?|get\s+in\s+touch|speak\s+with|talk\s+to\s+(?:someone|the\s+team|sales)|schedule\s+(?:a\s+)?(?:consultation|call|demo)|request\s+(?:a\s+)?(?:consultation|call|demo)|book\s+a\s+call)\b/i
+        .test(question);
+}
 
-    return /\b(?:can|could|may)\s+i\s+(?:get|see|view|check|access)\s+(?:my|the)\s+(?:account\s+)?(?:details|information|info|profile|account)\b/.test(normalized)
-        || /\b(?:show|find|look up|retrieve|check)\s+(?:my|the)\s+(?:account\s+)?(?:details|information|info|profile|account)\b/.test(normalized)
-        || /\bmy\s+(?:account\s+)?(?:details|profile)\b/.test(normalized);
+function appendContactForm(userMessage) {
+    const existingForm = chatBox.querySelector(".contact-panel");
+    if (existingForm) {
+        existingForm.querySelector("input[name='name']").focus();
+        scrollToLatest(true);
+        return;
+    }
+
+    if (userMessage) appendUserMessage(userMessage);
+    const content = appendBotMessage(
+        "I can pass your request to the Evrostos Health team. Please share your contact details and how they can help.",
+        { feedback: false }
+    );
+    const panel = document.createElement("section");
+    panel.className = "contact-panel";
+    panel.setAttribute("aria-label", "Contact Evrostos Health");
+    panel.innerHTML = `
+        <form class="contact-form">
+            <label>
+                Name
+                <input name="name" type="text" maxlength="100" autocomplete="name" required>
+            </label>
+            <label>
+                Email
+                <input name="email" type="email" maxlength="254" autocomplete="email" required>
+            </label>
+            <label>
+                Phone (optional)
+                <input name="phone" type="tel" maxlength="32" autocomplete="tel">
+            </label>
+            <label>
+                Organization (optional)
+                <input name="organization" type="text" maxlength="120" autocomplete="organization">
+            </label>
+            <label>
+                What are you interested in?
+                <select name="area_of_interest">
+                    <option value="">Select an area (optional)</option>
+                    <option value="Remote Patient Monitoring">Remote Patient Monitoring</option>
+                    <option value="Chronic Care Management">Chronic Care Management</option>
+                    <option value="Revenue Cycle Management">Revenue Cycle Management</option>
+                    <option value="Software and integrations">Software and integrations</option>
+                    <option value="Other">Other</option>
+                </select>
+            </label>
+            <label class="contact-message">
+                How can we help?
+                <textarea name="message" rows="3" maxlength="2000"
+                          placeholder="Please don't include patient or medical information."
+                          required></textarea>
+            </label>
+            <label class="contact-consent">
+                <input name="consent" type="checkbox" required>
+                I agree to store and share these contact details with Evrostos Health so the team can respond to my request.
+            </label>
+            <button class="contact-submit" type="submit">Send request</button>
+            <p class="contact-error" role="alert"></p>
+        </form>
+    `;
+    content.appendChild(panel);
+
+    const form = panel.querySelector(".contact-form");
+    const submit = panel.querySelector(".contact-submit");
+    const error = panel.querySelector(".contact-error");
+    form.querySelector("input[name='name']").focus();
+    form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (!form.reportValidity()) return;
+
+        const formData = new FormData(form);
+        const submission = {
+            name: String(formData.get("name") || "").trim(),
+            email: String(formData.get("email") || "").trim(),
+            phone: String(formData.get("phone") || "").trim() || null,
+            organization: String(formData.get("organization") || "").trim() || null,
+            area_of_interest: String(formData.get("area_of_interest") || "").trim() || null,
+            message: String(formData.get("message") || "").trim(),
+            consent: formData.get("consent") === "on"
+        };
+        submit.disabled = true;
+        submit.textContent = "Sending...";
+        error.textContent = "";
+        try {
+            const response = await fetch("/contact", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(submission)
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                throw new Error(typeof data.detail === "string"
+                    ? data.detail
+                    : `Request failed (${response.status}).`);
+            }
+            panel.remove();
+            appendBotMessage(data.message || "Your contact request was received.", {
+                feedback: false
+            });
+        } catch (requestError) {
+            error.textContent = requestError.message
+                || "Your request couldn't be sent. Please try again.";
+        } finally {
+            submit.disabled = false;
+            submit.textContent = "Send request";
+        }
+    });
+    scrollToLatest(true);
 }
 
 async function sendQuestion(question) {
     const cleanedQuestion = question.trim();
     if (!cleanedQuestion || isProcessing) return;
 
-    if (isCustomerDetailsRequest(cleanedQuestion)) {
+    if (isContactIntent(cleanedQuestion)) {
+        appendUserMessage(cleanedQuestion);
         userInput.value = "";
         updateInputState();
-        appendLookupPanel(cleanedQuestion);
+        appendContactForm();
         return;
     }
 
@@ -317,19 +436,60 @@ async function sendQuestion(question) {
     showTyping();
 
     try {
-        const response = await fetch(apiUrl, {
+        const response = await fetch(chatStreamUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ question: cleanedQuestion })
+            body: JSON.stringify({
+                question: cleanedQuestion,
+                session_id: chatSessionId
+            })
         });
-        const data = await response.json().catch(() => ({}));
         if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
             throw new Error(typeof data.detail === "string" ? data.detail : `Request failed (${response.status})`);
         }
-        appendBotMessage(data.answer || "I couldn't generate an answer. Please try again.", {
-            sources: Array.isArray(data.sources) ? data.sources : [],
-            feedback: true
-        });
+        if (!response.body) throw new Error("Streaming is not supported.");
+
+        hideTyping();
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let botContent = null;
+        let botBubble = null;
+        let answerText = "";
+        let messageId = null;
+
+        while (true) {
+            const { value, done } = await reader.read();
+            buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+            const events = buffer.split("\n\n");
+            buffer = events.pop() || "";
+
+            for (const event of events) {
+                const line = event.split("\n").find((item) => item.startsWith("data: "));
+                if (!line) continue;
+                const payload = line.slice(6);
+                if (payload === "[DONE]") continue;
+
+                const data = JSON.parse(payload);
+                if (data.type === "meta") {
+                    chatSessionId = data.session_id || chatSessionId;
+                    sessionStorage.setItem("evrostos-chat-session", chatSessionId);
+                    messageId = data.message_id;
+                    botContent = appendBotMessage("", {
+                        sources: Array.isArray(data.sources) ? data.sources : [],
+                        feedback: true,
+                        messageId
+                    });
+                    botBubble = botContent.querySelector(".message-bubble");
+                } else if (data.type === "delta" && botBubble) {
+                    answerText += data.text;
+                    botBubble.replaceChildren(renderMarkdown(answerText));
+                    scrollToLatest();
+                }
+            }
+            if (done) break;
+        }
     } catch (error) {
         appendBotMessage(
             "I couldn't connect to Evie right now. Please check your connection and try again.",
@@ -361,7 +521,8 @@ aboutButton.addEventListener("click", () => {
     [
         "What services does Evrostos provide?",
         "Tell me about remote patient monitoring",
-        "How can Evrostos support healthcare providers?"
+        "How can Evrostos support healthcare providers?",
+        "Contact the Evrostos team"
     ].forEach((question) => {
         const prompt = document.createElement("button");
         prompt.type = "button";
@@ -381,302 +542,8 @@ document.querySelectorAll(".suggestion-card").forEach((button) => {
     });
 });
 
-function appendCustomerCard(customer, verification) {
-    const content = appendBotMessage("The account details match your registered contact and date of birth.", {
-        feedback: false
-    });
-    const card = document.createElement("section");
-    card.className = "customer-card";
-    card.setAttribute("aria-label", "Customer account summary");
-    card.innerHTML = `
-        <div class="customer-card__header">
-            <div class="customer-card__identity">
-                <img class="customer-image" alt="" hidden>
-                <span class="customer-card__title"></span>
-            </div>
-            <span class="customer-status"></span>
-        </div>
-        <div class="customer-card__grid"></div>
-        <div class="customer-card__actions">
-            <button type="button" class="customer-edit-button">Edit profile</button>
-        </div>
-        <form class="customer-edit-form" hidden>
-            <div class="customer-edit-grid"></div>
-            <div class="customer-card__actions">
-                <button type="button" class="customer-cancel-button">Cancel</button>
-                <button type="submit" class="customer-save-button">Save changes</button>
-            </div>
-        </form>
-        <p class="customer-edit-status" role="status" aria-live="polite"></p>
-    `;
-    const image = card.querySelector(".customer-image");
-    const title = card.querySelector(".customer-card__title");
-    const status = card.querySelector(".customer-status");
-    const grid = card.querySelector(".customer-card__grid");
-    const editButton = card.querySelector(".customer-edit-button");
-    const editForm = card.querySelector(".customer-edit-form");
-    const editGrid = card.querySelector(".customer-edit-grid");
-    const saveButton = card.querySelector(".customer-save-button");
-    const editStatus = card.querySelector(".customer-edit-status");
-    const profileFields = [
-        ["Customer ID", "id"],
-        ["Email", "email"],
-        ["Country code", "country_code"],
-        ["Phone number", "phone_number"],
-        ["Gender", "gender"],
-        ["Date of birth", "dob"],
-        ["User type", "user_type"],
-        ["Availability", "is_available"]
-    ];
+contactUsButton.addEventListener("click", () => {
+    appendContactForm("I'd like to contact the Evrostos team.");
+});
 
-    profileFields.forEach(([label]) => {
-        const field = document.createElement("div");
-        field.className = "customer-field";
-        const fieldLabel = document.createElement("span");
-        fieldLabel.className = "customer-label";
-        fieldLabel.textContent = label;
-        const fieldValue = document.createElement("span");
-        fieldValue.className = "customer-value";
-        field.append(fieldLabel, fieldValue);
-        grid.appendChild(field);
-    });
-
-    const editableFields = [
-        { key: "name", label: "Name", type: "text", required: true },
-        { key: "email", label: "Email", type: "email", required: true },
-        { key: "phone_number", label: "Phone number", type: "tel", required: true },
-        { key: "gender", label: "Gender", type: "text", required: true },
-        { key: "dob", label: "Date of birth", type: "date", required: true },
-        { key: "profile_image", label: "Profile image URL", type: "url", required: false }
-    ];
-    const inputs = new Map();
-    editableFields.forEach((field) => {
-        const wrapper = document.createElement("div");
-        wrapper.className = "customer-edit-field";
-        const label = document.createElement("label");
-        const input = document.createElement("input");
-        input.id = `customer-edit-${field.key}`;
-        input.name = field.key;
-        input.type = field.type;
-        input.required = field.required;
-        label.htmlFor = input.id;
-        label.textContent = field.label;
-        wrapper.append(label, input);
-        editGrid.appendChild(wrapper);
-        inputs.set(field.key, input);
-    });
-
-    let currentProfile = { ...customer };
-    const displayValue = (value) => (
-        value === null || value === undefined || String(value).trim() === ""
-            ? "Not provided"
-            : String(value)
-    );
-
-    function renderProfile() {
-        title.textContent = currentProfile.name || "Customer profile";
-        status.textContent = `Status: ${displayValue(currentProfile.status)}`;
-        profileFields.forEach(([, key], index) => {
-            grid.querySelectorAll(".customer-value")[index].textContent =
-                displayValue(currentProfile[key]);
-        });
-        const imageUrlValue = currentProfile.image;
-        if (typeof imageUrlValue === "string" && imageUrlValue.trim()) {
-            try {
-                const imageUrl = new URL(imageUrlValue, window.location.origin);
-                if (imageUrl.protocol === "https:" || imageUrl.origin === window.location.origin) {
-                    image.src = imageUrl.href;
-                    image.alt = currentProfile.name
-                        ? `${currentProfile.name} profile image`
-                        : "Customer profile image";
-                    image.hidden = false;
-                    return;
-                }
-            } catch {
-                // Ignore unusable image values from customer data.
-            }
-        }
-        image.removeAttribute("src");
-        image.alt = "";
-        image.hidden = true;
-    }
-
-    editButton.addEventListener("click", () => {
-        editableFields.forEach((field) => {
-            const value = currentProfile[field.key]
-                ?? (field.key === "profile_image" ? currentProfile.image : "");
-            inputs.get(field.key).value = field.key === "dob"
-                ? String(value).slice(0, 10)
-                : String(value || "");
-        });
-        editStatus.textContent = "";
-        editForm.hidden = false;
-        editButton.hidden = true;
-        inputs.get("name").focus();
-    });
-
-    card.querySelector(".customer-cancel-button").addEventListener("click", () => {
-        editForm.hidden = true;
-        editButton.hidden = false;
-        editStatus.textContent = "";
-    });
-
-    editForm.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        const updates = {};
-        editableFields.forEach((field) => {
-            const value = inputs.get(field.key).value.trim();
-            const original = field.key === "profile_image"
-                ? currentProfile.image
-                : currentProfile[field.key];
-            if (value !== String(original || "")) {
-                updates[field.key] = value;
-            }
-        });
-
-        if (Object.keys(updates).length === 0) {
-            editStatus.textContent = "There are no changes to save.";
-            return;
-        }
-
-        saveButton.disabled = true;
-        saveButton.textContent = "Saving...";
-        editStatus.textContent = "";
-        try {
-            const response = await fetch(customerUpdateApiUrl, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    query: verification.query,
-                    dob: verification.dob,
-                    updates
-                })
-            });
-            const data = await response.json().catch(() => ({}));
-            if (!response.ok) {
-                throw new Error(typeof data.detail === "string"
-                    ? data.detail
-                    : `Update failed (${response.status}).`);
-            }
-            if (!data.found || !data.customer) {
-                throw new Error("We couldn't verify the account again. Please look it up and retry.");
-            }
-
-            currentProfile = data.customer;
-            verification.query = verification.query.includes("@")
-                ? currentProfile.email
-                : currentProfile.phone_number;
-            verification.dob = currentProfile.dob;
-            renderProfile();
-            editForm.hidden = true;
-            editButton.hidden = false;
-            editStatus.textContent = "Profile updated.";
-        } catch (error) {
-            editStatus.setAttribute("role", "alert");
-            editStatus.textContent = error.message || "The profile could not be updated.";
-            console.error("Customer profile update failed:", error);
-        } finally {
-            saveButton.disabled = false;
-            saveButton.textContent = "Save changes";
-        }
-    });
-
-    renderProfile();
-    content.appendChild(card);
-    scrollToLatest(true);
-}
-
-function appendLookupPanel(userMessage) {
-    const existingPanel = chatBox.querySelector(".lookup-panel");
-    if (existingPanel) {
-        existingPanel.querySelector(".lookup-input").focus();
-        scrollToLatest(true);
-        return;
-    }
-
-    appendUserMessage(userMessage || "I'd like to look up a customer account.");
-    const content = appendBotMessage(
-        "Enter the registered email address or phone number and date of birth. Evie will show profile details only when both checks match the customer data.",
-        { feedback: false }
-    );
-    const panel = document.createElement("div");
-    panel.className = "lookup-panel";
-    panel.innerHTML = `
-        <h3>Customer lookup</h3>
-        <p>For privacy, verify the registered date of birth along with the email or phone number.</p>
-        <form class="lookup-form" novalidate>
-            <label class="sr-only" for="customer-query">Registered email or phone</label>
-            <input class="lookup-input" id="customer-query" name="query" type="text"
-                   placeholder="Email or phone number" autocomplete="off" required>
-            <label class="sr-only" for="customer-dob">Date of birth</label>
-            <input class="lookup-input" id="customer-dob" name="dob" type="date" required>
-            <button class="lookup-submit" type="submit">Look up</button>
-        </form>
-        <p class="lookup-error" role="alert"></p>
-    `;
-    content.appendChild(panel);
-
-    const form = panel.querySelector(".lookup-form");
-    const input = panel.querySelector(".lookup-input");
-    const dobInput = panel.querySelector("#customer-dob");
-    const submit = panel.querySelector(".lookup-submit");
-    const error = panel.querySelector(".lookup-error");
-    input.focus();
-
-    form.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        const query = input.value.trim();
-        const dob = dobInput.value;
-        error.classList.remove("visible");
-
-        const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-        const phonePattern = /^[+\d][\d\s().-]{6,}$/;
-        if (!emailPattern.test(query) && !phonePattern.test(query)) {
-            error.textContent = "Enter a valid registered email address or phone number.";
-            error.classList.add("visible");
-            input.focus();
-            return;
-        }
-        if (!dob) {
-            error.textContent = "Enter the date of birth registered on the account.";
-            error.classList.add("visible");
-            dobInput.focus();
-            return;
-        }
-
-        submit.disabled = true;
-        submit.textContent = "Looking up...";
-        try {
-            const response = await fetch(customerApiUrl, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ query, dob })
-            });
-            const data = await response.json().catch(() => ({}));
-            if (!response.ok) {
-                throw new Error(typeof data.detail === "string" ? data.detail : "Lookup could not be completed.");
-            }
-            if (!data.found) {
-                error.textContent = "We couldn't verify an account with those details. Check them and try again.";
-                error.classList.add("visible");
-                input.select();
-                return;
-            }
-            panel.remove();
-            appendCustomerCard(data.customer || {}, { query, dob });
-        } catch (requestError) {
-            error.textContent = requestError.message === "Customer lookup is temporarily unavailable."
-                ? requestError.message
-                : "The lookup service is unavailable. Please try again shortly.";
-            error.classList.add("visible");
-            console.error("Customer lookup failed:", requestError);
-        } finally {
-            submit.disabled = false;
-            submit.textContent = "Look up";
-        }
-    });
-    scrollToLatest(true);
-}
-
-customerLookupButton.addEventListener("click", () => appendLookupPanel());
 updateInputState();

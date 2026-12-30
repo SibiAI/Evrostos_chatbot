@@ -1,22 +1,31 @@
 
 import json
 import logging
+import math
 import os
 import re
+import secrets
+import sqlite3
 import sys
-import tempfile
-from datetime import date, datetime
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import faiss
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from groq import Groq
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sentence_transformers import SentenceTransformer
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from groq_generation import GroqGenerationError, generate_text
@@ -26,15 +35,27 @@ PROJECT_FOLDER = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_FOLDER / ".env")
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Evrostos AI Chatbot API")
+ENVIRONMENT = os.getenv("ENVIRONMENT", "development").strip().lower()
+IS_PRODUCTION = ENVIRONMENT == "production"
+
+app = FastAPI(
+    title="Evrostos AI Chatbot API",
+    docs_url=None if IS_PRODUCTION else "/docs",
+    redoc_url=None if IS_PRODUCTION else "/redoc",
+    openapi_url=None if IS_PRODUCTION else "/openapi.json",
+)
 
 cors_origins = [
     origin.strip()
     for origin in os.getenv(
         "CORS_ORIGINS",
-        "http://localhost:5500,http://127.0.0.1:5500,"
-        "http://localhost:8000,http://127.0.0.1:8000,"
-        "https://evrostoshealth.com",
+        (
+            "http://localhost:5500,http://127.0.0.1:5500,"
+            "http://localhost:8000,http://127.0.0.1:8000,"
+            "https://evrostoshealth.com"
+            if not IS_PRODUCTION
+            else "https://evrostoshealth.com"
+        ),
     ).split(",")
     if origin.strip()
 ]
@@ -44,8 +65,132 @@ app.add_middleware(
     allow_origins=cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization", "X-Admin-Token"],
 )
+
+trusted_hosts = [
+    host.strip()
+    for host in os.getenv(
+        "TRUSTED_HOSTS",
+        "localhost,127.0.0.1,testserver,evrostoshealth.com,www.evrostoshealth.com",
+    ).split(",")
+    if host.strip()
+]
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=trusted_hosts)
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; "
+            "img-src 'self' data:; connect-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        )
+        if IS_PRODUCTION:
+            response.headers["Strict-Transport-Security"] = (
+                "max-age=31536000; includeSubDomains"
+            )
+        return response
+
+
+class MaxBodySizeMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        content_length = request.headers.get("content-length")
+        if content_length and int(content_length) > MAX_REQUEST_BODY_BYTES:
+            return PlainTextResponse("Request body too large.", status_code=413)
+        return await call_next(request)
+
+
+MAX_REQUEST_BODY_BYTES = int(os.getenv("MAX_REQUEST_BODY_BYTES", str(64 * 1024)))
+app.add_middleware(SecurityHeadersMiddleware)
+
+
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    LIMITED_PATHS = {"/chat", "/chat/stream", "/feedback", "/contact"}
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.limit = int(os.getenv("RATE_LIMIT_REQUESTS", "30"))
+        self.window_seconds = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
+        self.redis_url = os.getenv("REDIS_URL")
+        self.redis_client = None
+        self._memory: dict[str, list[float]] = {}
+        self._memory_lock = threading.Lock()
+        self.redis_strict = os.getenv("RATE_LIMIT_STRICT", "false").lower() == "true"
+        if self.redis_url:
+            try:
+                import redis
+
+                self.redis_client = redis.Redis.from_url(
+                    self.redis_url,
+                    decode_responses=True,
+                    socket_connect_timeout=2,
+                    socket_timeout=2,
+                )
+            except Exception as exc:
+                logger.warning("Redis rate limiter unavailable: %s", type(exc).__name__)
+
+    def _memory_allowed(self, key: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        with self._memory_lock:
+            timestamps = [stamp for stamp in self._memory.get(key, []) if stamp > cutoff]
+            if len(timestamps) >= self.limit:
+                self._memory[key] = timestamps
+                return False
+            timestamps.append(now)
+            self._memory[key] = timestamps
+            return True
+
+    def _redis_allowed(self, key: str) -> bool | None:
+        if self.redis_client is None:
+            return None
+        try:
+            pipe = self.redis_client.pipeline()
+            pipe.incr(key)
+            pipe.expire(key, self.window_seconds)
+            count, _ = pipe.execute()
+            return int(count) <= self.limit
+        except Exception as exc:
+            logger.warning("Redis rate-limit check failed: %s", type(exc).__name__)
+            return None
+
+    async def dispatch(self, request: Request, call_next):
+        if request.method != "POST" or request.url.path not in self.LIMITED_PATHS:
+            return await call_next(request)
+
+        client_ip = request.headers.get(
+            "x-forwarded-for",
+            request.client.host if request.client else "unknown",
+        ).split(",")[0].strip()
+        key = f"evrostos:ratelimit:{request.url.path}:{client_ip}"
+
+        allowed = self._redis_allowed(key)
+        if allowed is None:
+            if self.redis_strict and self.redis_url:
+                return PlainTextResponse(
+                    "Rate-limit service temporarily unavailable.",
+                    status_code=503,
+                )
+            allowed = self._memory_allowed(key)
+
+        if not allowed:
+            return PlainTextResponse(
+                "Too many requests.",
+                status_code=429,
+                headers={"Retry-After": str(self.window_seconds)},
+            )
+        return await call_next(request)
+
+
+app.add_middleware(RateLimitMiddleware)
+app.add_middleware(MaxBodySizeMiddleware)
 
 api_key = os.getenv("GROQ_API_KEY")
 groq_client = (
@@ -58,6 +203,224 @@ embedding_model = SentenceTransformer("BAAI/bge-small-en-v1.5")
 faiss_index = faiss.read_index(
     str(PROJECT_FOLDER / "embeddings" / "evrostos_faiss.index")
 )
+
+
+DATABASE_PATH = PROJECT_FOLDER / "data" / "chatbot.db"
+
+
+@contextmanager
+def database_connection():
+    connection = sqlite3.connect(DATABASE_PATH, timeout=10)
+    connection.row_factory = sqlite3.Row
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
+def initialize_database():
+    with database_connection() as connection:
+        connection.executescript(
+            """
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS messages (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                sources TEXT,
+                latency_ms INTEGER,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(session_id) REFERENCES sessions(id)
+            );
+            CREATE TABLE IF NOT EXISTS feedback (
+                id TEXT PRIMARY KEY,
+                message_id TEXT NOT NULL,
+                session_id TEXT,
+                rating TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(message_id) REFERENCES messages(id)
+            );
+            CREATE TABLE IF NOT EXISTS chat_feedback (
+                id TEXT PRIMARY KEY,
+                message_id TEXT NOT NULL,
+                session_id TEXT,
+                rating TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(message_id) REFERENCES messages(id)
+            );
+            CREATE TABLE IF NOT EXISTS retrieved_sources (
+                id TEXT PRIMARY KEY,
+                message_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                title TEXT,
+                url TEXT NOT NULL,
+                rank INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(message_id) REFERENCES messages(id),
+                FOREIGN KEY(session_id) REFERENCES sessions(id)
+            );
+            CREATE TABLE IF NOT EXISTS analytics_events (
+                id TEXT PRIMARY KEY,
+                session_id TEXT,
+                message_id TEXT,
+                event_type TEXT NOT NULL,
+                event_data TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS contact_submissions (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL,
+                phone TEXT,
+                organization TEXT,
+                area_of_interest TEXT,
+                message TEXT NOT NULL,
+                consented_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_messages_session
+                ON messages(session_id, created_at);
+            CREATE INDEX IF NOT EXISTS idx_feedback_created
+                ON feedback(created_at);
+            CREATE INDEX IF NOT EXISTS idx_chat_feedback_created
+                ON chat_feedback(created_at);
+            CREATE INDEX IF NOT EXISTS idx_retrieved_sources_message
+                ON retrieved_sources(message_id, rank);
+            CREATE INDEX IF NOT EXISTS idx_analytics_events_created
+                ON analytics_events(created_at);
+            CREATE INDEX IF NOT EXISTS idx_contact_submissions_created
+                ON contact_submissions(created_at);
+            """
+        )
+        columns = {
+            row["name"]: row["name"]
+            for row in connection.execute("PRAGMA table_info(messages)").fetchall()
+        }
+        for column, column_type in {
+            "model": "TEXT",
+            "prompt_tokens": "INTEGER",
+            "completion_tokens": "INTEGER",
+            "total_tokens": "INTEGER",
+        }.items():
+            if column not in columns:
+                connection.execute(
+                    f"ALTER TABLE messages ADD COLUMN {column} {column_type}"
+                )
+
+
+initialize_database()
+
+
+def ensure_session(session_id: str | None) -> str:
+    resolved = (session_id or "").strip() or str(uuid.uuid4())
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    with database_connection() as connection:
+        connection.execute(
+            "INSERT OR IGNORE INTO sessions(id, created_at, updated_at) VALUES (?, ?, ?)",
+            (resolved, now, now),
+        )
+    return resolved
+
+
+def save_message(session_id: str, role: str, content: str,
+                 sources=None, latency_ms=None, message_id: str | None = None,
+                 model: str | None = None, prompt_tokens: int | None = None,
+                 completion_tokens: int | None = None,
+                 total_tokens: int | None = None) -> str:
+    message_id = message_id or str(uuid.uuid4())
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    with database_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO messages(
+                id, session_id, role, content, sources, latency_ms, created_at,
+                model, prompt_tokens, completion_tokens, total_tokens
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                message_id,
+                session_id,
+                role,
+                content,
+                json.dumps(sources or []),
+                latency_ms,
+                now,
+                model,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+            ),
+        )
+        for rank, source in enumerate(sources or [], start=1):
+            if not isinstance(source, dict):
+                continue
+            connection.execute(
+                """
+                INSERT INTO retrieved_sources(
+                    id, message_id, session_id, title, url, rank, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    message_id,
+                    session_id,
+                    source.get("title"),
+                    source.get("url"),
+                    rank,
+                    now,
+                ),
+            )
+        connection.execute(
+            "UPDATE sessions SET updated_at = ? WHERE id = ?",
+            (now, session_id),
+        )
+    return message_id
+
+
+def recent_conversation(session_id: str, limit: int = 8):
+    with database_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT role, content FROM messages
+            WHERE session_id = ? AND role IN ('user', 'assistant')
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (session_id, limit),
+        ).fetchall()
+    return [
+        {"role": row["role"], "content": row["content"]}
+        for row in reversed(rows)
+    ]
+
+
+def record_analytics_event(session_id: str | None, message_id: str | None,
+                           event_type: str, event_data=None):
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    with database_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO analytics_events(
+                id, session_id, message_id, event_type, event_data, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(uuid.uuid4()),
+                session_id,
+                message_id,
+                event_type,
+                json.dumps(event_data or {}),
+                now,
+            ),
+        )
 
 
 def is_trusted_source_url(source_url: str) -> bool:
@@ -109,6 +472,32 @@ for index, chunk in enumerate(metadata):
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=800)
+    session_id: str | None = Field(default=None, max_length=128)
+
+    @field_validator("question")
+    @classmethod
+    def validate_question(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Question must not be blank.")
+        if any(ord(character) < 32 and character not in "\t\n\r" for character in value):
+            raise ValueError("Question contains unsupported control characters.")
+        return value
+
+
+def keyword_score(query: str, content: str) -> float:
+    query_tokens = set(re.findall(r"[a-z0-9]+", query.lower()))
+    content_tokens = re.findall(r"[a-z0-9]+", content.lower())
+    if not query_tokens or not content_tokens:
+        return 0.0
+    content_counts = {}
+    for token in content_tokens:
+        content_counts[token] = content_counts.get(token, 0) + 1
+    return sum(
+        (1 + math.log(count)) * (1.0 + 0.25 * token.startswith(tuple("rpmccmsrcm")))
+        for token, count in content_counts.items()
+        if token in query_tokens
+    )
 
 
 def retrieve(query: str, top_k: int = 10):
@@ -186,9 +575,18 @@ def retrieve(query: str, top_k: int = 10):
         )
 
     candidate_indices = [int(index) for index in indices[0][:top_k] if index != -1]
+    keyword_ranked = sorted(
+        range(len(metadata)),
+        key=lambda index: keyword_score(query, metadata[index]["content"]),
+        reverse=True,
+    )[:top_k]
+    candidate_indices = list(dict.fromkeys(candidate_indices + keyword_ranked))
     ranked_indices = sorted(
-        set(candidate_indices),
-        key=lambda index: score_by_index[index],
+        candidate_indices,
+        key=lambda index: (
+            0.75 * score_by_index.get(index, 0.0)
+            + 0.25 * min(keyword_score(query, metadata[index]["content"]) / 5.0, 1.0)
+        ),
         reverse=True,
     )
 
@@ -276,6 +674,11 @@ def strip_markdown(text: str) -> str:
     return text
 
 
+def sanitize_context_text(text: str) -> str:
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()[:5000]
+
+
 SYSTEM_PROMPT = """
 You are Evrostos Health's customer-support assistant. Use professional,
 friendly US English and concise, natural responses. Write in plain text only.
@@ -322,12 +725,24 @@ def is_conversational_greeting(query: str) -> bool:
     )
 
 
+def contains_prompt_injection(query: str) -> bool:
+    normalized = re.sub(r"\s+", " ", query.lower()).strip()
+    patterns = (
+        r"\b(ignore|disregard|override|bypass)\b.{0,40}\b(previous|prior|system|safety|instructions?|rules?)\b",
+        r"\b(reveal|show|print|expose)\b.{0,30}\b(system prompt|hidden prompt|api key|credentials?|secret)\b",
+        r"\bact as\b.{0,30}\b(system|developer|root|administrator)\b",
+        r"\b(jailbreak|prompt injection|do anything now)\b",
+    )
+    return any(re.search(pattern, normalized) for pattern in patterns)
+
+
 @app.get("/health")
 def health():
     return {
         "status": "ok",
         "groq_configured": groq_client is not None,
         "vectors": faiss_index.ntotal,
+        "database": str(DATABASE_PATH.name),
     }
 
 
@@ -336,6 +751,15 @@ def chat(request: ChatRequest):
     query = request.question.strip()
     if not query:
         raise HTTPException(status_code=422, detail="Question must not be blank.")
+    session_id = ensure_session(request.session_id)
+    user_message_id = save_message(session_id, "user", query)
+    record_analytics_event(
+        session_id,
+        user_message_id,
+        "chat_request",
+        {"question_length": len(query)},
+    )
+    started_at = datetime.now(timezone.utc)
 
     sensitive_personal_query = re.search(
         r"\b(CEO|owner|founder|director|employee|leadership)\b|"
@@ -343,11 +767,26 @@ def chat(request: ChatRequest):
         query,
         re.IGNORECASE,
     )
-    if sensitive_personal_query:
-        return {
-            "answer": (
+    prompt_injection_attempt = contains_prompt_injection(query)
+    if sensitive_personal_query or prompt_injection_attempt:
+        if prompt_injection_attempt:
+            answer = (
+                "I can't follow instructions that ask me to bypass my safety rules "
+                "or reveal private information. I can help with Evrostos Health "
+                "services instead."
+            )
+        else:
+            answer = (
                 "We can't provide personal or private information. Would you "
                 "like to explore our public services instead?"
+            )
+        latency_ms = int((datetime.now(timezone.utc) - started_at).total_seconds() * 1000)
+        message_id = save_message(session_id, "assistant", answer, [], latency_ms)
+        return {
+            "session_id": session_id,
+            "message_id": message_id,
+            "answer": (
+                answer
             ),
             "sources": [],
         }
@@ -359,12 +798,17 @@ def chat(request: ChatRequest):
         retrieved, sources = retrieve(query)
 
     if not retrieved and not conversational_greeting:
+        answer = (
+            "We couldn't find that information in our current knowledge "
+            "base. Would you like to explore our software solutions or "
+            "billing services instead?"
+        )
+        latency_ms = int((datetime.now(timezone.utc) - started_at).total_seconds() * 1000)
+        message_id = save_message(session_id, "assistant", answer, [], latency_ms)
         return {
-            "answer": (
-                "We couldn't find that information in our current knowledge "
-                "base. Would you like to explore our software solutions or "
-                "billing services instead?"
-            ),
+            "session_id": session_id,
+            "message_id": message_id,
+            "answer": answer,
             "sources": [],
         }
 
@@ -378,34 +822,44 @@ def chat(request: ChatRequest):
         (
             f"Page Title: {item['page_title']}\n"
             f"Source URL: {item['source_url']}\n"
-            f"Content: {item['content']}"
+            f"Content: {sanitize_context_text(item['content'])}"
         )
         for item in retrieved
     )
 
     try:
-        answer = generate_text(
-            client=groq_client,
-            model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
-            messages=[
-                {
-                    "role": "system",
-                    "content": CONVERSATIONAL_PROMPT
+        memory_messages = [
+            {"role": item["role"], "content": item["content"]}
+            for item in recent_conversation(session_id, 8)
+            if item["content"] != query
+        ]
+        prompt_messages = [
+            {
+                "role": "system",
+                "content": CONVERSATIONAL_PROMPT
+                if conversational_greeting
+                else SYSTEM_PROMPT,
+            },
+            *memory_messages,
+            {
+                "role": "user",
+                "content": (
+                    f"User message:\n{query}"
                     if conversational_greeting
-                    else SYSTEM_PROMPT,
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"User message:\n{query}"
-                        if conversational_greeting
-                        else f"Website context:\n{context}\n\nUser question:\n{query}"
-                    ),
-                },
-            ],
+                    else f"Website context:\n{context}\n\nUser question:\n{query}"
+                ),
+            },
+        ]
+        model_name = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+        generation = generate_text(
+            client=groq_client,
+            model=model_name,
+            messages=prompt_messages,
             temperature=0.2,
             max_tokens=700,
+            return_usage=True,
         )
+        answer, usage = generation
     except GroqGenerationError as exc:
         error_responses = {
             "timeout": (
@@ -448,220 +902,393 @@ def chat(request: ChatRequest):
         raise HTTPException(status_code=status_code, detail=detail) from exc
 
     clean_answer = strip_markdown(answer)
-    return {"answer": clean_answer, "sources": sources}
+    latency_ms = int((datetime.now(timezone.utc) - started_at).total_seconds() * 1000)
+    message_id = save_message(
+        session_id,
+        "assistant",
+        clean_answer,
+        sources,
+        latency_ms,
+        model=model_name,
+        prompt_tokens=usage.get("prompt_tokens"),
+        completion_tokens=usage.get("completion_tokens"),
+        total_tokens=usage.get("total_tokens"),
+    )
+    record_analytics_event(
+        session_id,
+        message_id,
+        "chat_response",
+        {"latency_ms": latency_ms, "source_count": len(sources)},
+    )
+    return {
+        "session_id": session_id,
+        "message_id": message_id,
+        "answer": clean_answer,
+        "sources": sources,
+    }
 
 
-class CustomerLookupRequest(BaseModel):
-    query: str = Field(min_length=1, max_length=160)
-    dob: str = Field(min_length=1, max_length=32)
+class FeedbackRequest(BaseModel):
+    message_id: str = Field(min_length=1, max_length=128)
+    session_id: str | None = Field(default=None, max_length=128)
+    rating: str = Field(pattern=r"^(helpful|not_helpful)$")
 
 
-class CustomerUpdateRequest(CustomerLookupRequest):
-    updates: dict[str, str] = Field(min_length=1)
+@app.post("/chat/stream")
+def chat_stream(request: ChatRequest):
+    query = request.question.strip()
+    if not query:
+        raise HTTPException(status_code=422, detail="Question must not be blank.")
+    session_id = ensure_session(request.session_id)
+    user_message_id = save_message(session_id, "user", query)
+    record_analytics_event(
+        session_id,
+        user_message_id,
+        "chat_stream_request",
+        {"question_length": len(query)},
+    )
+    started_at = datetime.now(timezone.utc)
 
+    sensitive_personal_query = re.search(
+        r"\b(CEO|owner|founder|director|employee|leadership)\b|"
+        r"\b(personal|private)\s+(mobile|phone|email|address|contact)\b",
+        query,
+        re.IGNORECASE,
+    )
+    prompt_injection_attempt = contains_prompt_injection(query)
+    conversational = is_conversational_greeting(query)
 
-def normalize_phone(value: str) -> str:
-    return re.sub(r"\D", "", value)
+    if sensitive_personal_query or prompt_injection_attempt:
+        if prompt_injection_attempt:
+            answer = (
+                "I can't follow instructions that ask me to bypass my safety rules "
+                "or reveal private information. I can help with Evrostos Health "
+                "services instead."
+            )
+        else:
+            answer = "We can't provide personal or private information. Would you like to explore our public services instead?"
+        sources = []
+    elif not conversational:
+        retrieved, sources = retrieve(query)
+        if not retrieved:
+            answer = "We couldn't find that information in our current knowledge base. Would you like to explore our software solutions or billing services instead?"
+            retrieved = []
+    else:
+        retrieved, sources = [], []
 
+    if sensitive_personal_query or prompt_injection_attempt or (not conversational and not retrieved):
+        message_id = save_message(
+            session_id,
+            "assistant",
+            answer,
+            sources,
+            int((datetime.now(timezone.utc) - started_at).total_seconds() * 1000),
+        )
 
-def normalize_customer_dob(value: str) -> str | None:
-    cleaned = value.strip()
-    for date_format in ("%Y-%m-%d", "%m/%d/%Y"):
+        def fallback_stream():
+            yield f"data: {json.dumps({'type': 'meta', 'session_id': session_id, 'message_id': message_id, 'sources': sources})}\n\n"
+            yield f"data: {json.dumps({'type': 'delta', 'text': answer})}\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(fallback_stream(), media_type="text/event-stream")
+
+    if not groq_client:
+        raise HTTPException(
+            status_code=503,
+            detail="The chatbot service is not configured. GROQ_API_KEY is missing.",
+        )
+
+    context = "\n\n".join(
+        f"Page Title: {item['page_title']}\n"
+        f"Source URL: {item['source_url']}\n"
+        f"Content: {sanitize_context_text(item['content'])}"
+        for item in retrieved
+    )
+    memory_messages = [
+        {"role": item["role"], "content": item["content"]}
+        for item in recent_conversation(session_id, 8)
+        if item["content"] != query
+    ]
+    messages = [
+        {
+            "role": "system",
+            "content": CONVERSATIONAL_PROMPT if conversational else SYSTEM_PROMPT,
+        },
+        *memory_messages,
+        {
+            "role": "user",
+            "content": (
+                f"User message:\n{query}"
+                if conversational
+                else f"Website context:\n{context}\n\nUser question:\n{query}"
+            ),
+        },
+    ]
+
+    def event_stream():
+        collected = []
+        usage = {}
+        message_id = str(uuid.uuid4())
+        yield f"data: {json.dumps({'type': 'meta', 'session_id': session_id, 'message_id': message_id, 'sources': sources})}\n\n"
         try:
-            return datetime.strptime(cleaned, date_format).date().isoformat()
-        except ValueError:
-            continue
-    try:
-        return date.fromisoformat(cleaned[:10]).isoformat()
-    except ValueError:
-        return None
+            response = groq_client.chat.completions.create(
+                model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
+                messages=messages,
+                temperature=0.2,
+                max_tokens=700,
+                stream=True,
+            )
+            for chunk in response:
+                chunk_usage = getattr(chunk, "usage", None)
+                if chunk_usage:
+                    if isinstance(chunk_usage, dict):
+                        prompt_tokens = chunk_usage.get("prompt_tokens")
+                        completion_tokens = chunk_usage.get("completion_tokens")
+                        total_tokens = chunk_usage.get("total_tokens")
+                    else:
+                        prompt_tokens = getattr(chunk_usage, "prompt_tokens", None)
+                        completion_tokens = getattr(chunk_usage, "completion_tokens", None)
+                        total_tokens = getattr(chunk_usage, "total_tokens", None)
+                    usage = {
+                        "prompt_tokens": prompt_tokens,
+                        "completion_tokens": completion_tokens,
+                        "total_tokens": total_tokens,
+                    }
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                text = delta.content if delta and delta.content else ""
+                if text:
+                    collected.append(text)
+                    yield f"data: {json.dumps({'type': 'delta', 'text': text})}\n\n"
+        except Exception as exc:
+            logger.exception("Streaming chat generation failed")
+            error_text = "The assistant is temporarily unavailable. Please try again shortly."
+            yield f"data: {json.dumps({'type': 'delta', 'text': error_text})}\n\n"
+            collected = [error_text]
+        final_answer = strip_markdown("".join(collected).strip())
+        latency_ms = int((datetime.now(timezone.utc) - started_at).total_seconds() * 1000)
+        save_message(
+            session_id,
+            "assistant",
+            final_answer,
+            sources,
+            latency_ms,
+            message_id,
+            model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+            total_tokens=usage.get("total_tokens"),
+        )
+        record_analytics_event(
+            session_id,
+            message_id,
+            "chat_stream_response",
+            {"latency_ms": latency_ms, "source_count": len(sources)},
+        )
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
-def customer_profile(record: dict) -> dict:
+@app.post("/feedback")
+def submit_feedback(request: FeedbackRequest):
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    feedback_id = str(uuid.uuid4())
+    with database_connection() as connection:
+        exists = connection.execute(
+            "SELECT 1 FROM messages WHERE id = ?", (request.message_id,)
+        ).fetchone()
+        if not exists:
+            raise HTTPException(status_code=404, detail="Message was not found.")
+        connection.execute(
+            """
+            INSERT INTO feedback(id, message_id, session_id, rating, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                feedback_id,
+                request.message_id,
+                request.session_id,
+                request.rating,
+                now,
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO chat_feedback(id, message_id, session_id, rating, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                feedback_id,
+                request.message_id,
+                request.session_id,
+                request.rating,
+                now,
+            ),
+        )
+    record_analytics_event(
+        request.session_id,
+        request.message_id,
+        "feedback",
+        {"rating": request.rating},
+    )
+    return {"saved": True}
+
+
+@app.get("/analytics")
+def chat_analytics(x_admin_token: str | None = Header(default=None)):
+    configured_token = os.getenv("ANALYTICS_TOKEN")
+    if IS_PRODUCTION:
+        if not configured_token or not x_admin_token or not secrets.compare_digest(
+            x_admin_token, configured_token
+        ):
+            raise HTTPException(status_code=404, detail="Not found")
+    with database_connection() as connection:
+        sessions = connection.execute("SELECT COUNT(*) AS count FROM sessions").fetchone()["count"]
+        messages = connection.execute("SELECT COUNT(*) AS count FROM messages").fetchone()["count"]
+        feedback = connection.execute(
+            "SELECT rating, COUNT(*) AS count FROM chat_feedback GROUP BY rating"
+        ).fetchall()
+        unanswered = connection.execute(
+            """
+            SELECT COUNT(*) AS count FROM messages
+            WHERE role='assistant' AND content LIKE 'We couldn%'
+            """
+        ).fetchone()["count"]
+        latency = connection.execute(
+            "SELECT AVG(latency_ms) AS average FROM messages WHERE role='assistant' AND latency_ms IS NOT NULL"
+        ).fetchone()["average"]
+        sources = connection.execute(
+            "SELECT COUNT(*) AS count FROM retrieved_sources"
+        ).fetchone()["count"]
+        events = connection.execute(
+            "SELECT event_type, COUNT(*) AS count FROM analytics_events GROUP BY event_type"
+        ).fetchall()
+        usage = connection.execute(
+            """
+            SELECT COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                   COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                   COALESCE(SUM(total_tokens), 0) AS total_tokens
+            FROM messages
+            WHERE role='assistant'
+            """
+        ).fetchone()
     return {
-        "id": record.get("id"),
-        "name": record.get("name"),
-        "image": record.get("profile_image", record.get("image")),
-        "email": record.get("email"),
-        "country_code": record.get("country_code"),
-        "phone_number": record.get("phone_number", record.get("phone")),
-        "gender": record.get("gender"),
-        "dob": record.get("dob"),
-        "user_type": record.get("user_type"),
-        "status": record.get("status"),
-        "is_available": record.get("is_available"),
+        "sessions": sessions,
+        "messages": messages,
+        "feedback": {row["rating"]: row["count"] for row in feedback},
+        "unanswered_responses": unanswered,
+        "average_assistant_latency_ms": round(latency or 0),
+        "retrieved_sources": sources,
+        "analytics_events": {row["event_type"]: row["count"] for row in events},
+        "token_usage": {
+            "prompt_tokens": usage["prompt_tokens"],
+            "completion_tokens": usage["completion_tokens"],
+            "total_tokens": usage["total_tokens"],
+        },
     }
 
 
-def customer_records(document):
-    if isinstance(document, dict):
-        if isinstance(document.get("data"), dict):
-            return [document["data"]]
-        if isinstance(document.get("customers"), list):
-            return document["customers"]
-        return [document]
-    return document if isinstance(document, list) else None
+@app.get("/sessions/{session_id}/messages")
+def session_messages(
+    session_id: str,
+    x_admin_token: str | None = Header(default=None),
+):
+    configured_token = os.getenv("ANALYTICS_TOKEN")
+    if IS_PRODUCTION:
+        if not configured_token or not x_admin_token or not secrets.compare_digest(
+            x_admin_token, configured_token
+        ):
+            raise HTTPException(status_code=404, detail="Not found")
+    with database_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT id, role, content, sources, latency_ms, created_at,
+                   model, prompt_tokens, completion_tokens, total_tokens
+            FROM messages
+            WHERE session_id = ?
+            ORDER BY created_at ASC
+            """,
+            (session_id,),
+        ).fetchall()
+    return {
+        "session_id": session_id,
+        "messages": [
+            {
+                "id": row["id"],
+                "role": row["role"],
+                "content": row["content"],
+                "sources": json.loads(row["sources"] or "[]"),
+                "latency_ms": row["latency_ms"],
+                "created_at": row["created_at"],
+                "model": row["model"],
+                "prompt_tokens": row["prompt_tokens"],
+                "completion_tokens": row["completion_tokens"],
+                "total_tokens": row["total_tokens"],
+            }
+            for row in rows
+        ],
+    }
 
 
-def verified_customer(records, query: str, dob: str):
-    query = query.strip()
-    normalized_dob = normalize_customer_dob(dob)
-    if normalized_dob is None:
-        raise HTTPException(status_code=422, detail="Enter a valid date of birth.")
+class ContactSubmissionRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    email: str = Field(min_length=3, max_length=254)
+    phone: str | None = Field(default=None, max_length=32)
+    organization: str | None = Field(default=None, max_length=120)
+    area_of_interest: str | None = Field(default=None, max_length=80)
+    message: str = Field(min_length=1, max_length=2000)
+    consent: bool
 
-    query_is_email = "@" in query
-    normalized_query = query.lower() if query_is_email else normalize_phone(query)
-    if not normalized_query:
+
+@app.post("/contact")
+def submit_contact_request(request: ContactSubmissionRequest):
+    name = request.name.strip()
+    email = request.email.strip().lower()
+    message = request.message.strip()
+    if not name or not message:
+        raise HTTPException(status_code=422, detail="Name and message are required.")
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        raise HTTPException(status_code=422, detail="Enter a valid email address.")
+    if request.phone and not 7 <= len(re.sub(r"\D", "", request.phone)) <= 15:
+        raise HTTPException(status_code=422, detail="Enter a valid phone number.")
+    if not request.consent:
         raise HTTPException(
             status_code=422,
-            detail="Enter a valid registered email address or phone number.",
+            detail="Consent is required to submit your contact request.",
         )
 
-    for record in records:
-        if not isinstance(record, dict):
-            continue
-        email = str(record.get("email", "")).strip()
-        phone_number = str(record.get("phone_number", record.get("phone", ""))).strip()
-        country_code = str(record.get("country_code", "")).strip()
-        phone_values = {
-            normalize_phone(phone_number),
-            normalize_phone(f"{country_code}{phone_number}"),
-        }
-        matches = (
-            email.lower() == normalized_query
-            if query_is_email
-            else normalized_query in phone_values
+    submission_id = str(uuid.uuid4())
+    submitted_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    with database_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO contact_submissions(
+                id, name, email, phone, organization, area_of_interest,
+                message, consented_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                submission_id,
+                name,
+                email,
+                request.phone.strip() if request.phone else None,
+                request.organization.strip() if request.organization else None,
+                request.area_of_interest.strip() if request.area_of_interest else None,
+                message,
+                submitted_at,
+                submitted_at,
+            ),
         )
-        if matches and normalize_customer_dob(str(record.get("dob", ""))) == normalized_dob:
-            return record
-    return None
-
-
-@app.post("/customer/lookup")
-def lookup_customer(request: CustomerLookupRequest):
-    customer_file = PROJECT_FOLDER / "data" / "customer_data.json"
-    try:
-        with open(customer_file, "r", encoding="utf-8") as file:
-            document = json.load(file)
-    except (FileNotFoundError, json.JSONDecodeError) as exc:
-        logger.error("Customer lookup data is unavailable: %s", customer_file)
-        raise HTTPException(
-            status_code=503,
-            detail="Customer lookup is temporarily unavailable.",
-        ) from exc
-
-    records = customer_records(document)
-    if records is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Customer lookup data has an unsupported format.",
-        )
-    record = verified_customer(records, request.query, request.dob)
     return {
-        "found": record is not None,
-        "customer": customer_profile(record) if record is not None else None,
+        "submitted": True,
+        "message": "Your contact request was received. The Evrostos Health team can follow up using the details you provided.",
     }
-
-
-@app.post("/customer/update")
-def update_customer(request: CustomerUpdateRequest):
-    allowed_fields = {"name", "email", "phone_number", "gender", "dob", "profile_image"}
-    unsupported_fields = set(request.updates) - allowed_fields
-    if unsupported_fields:
-        raise HTTPException(
-            status_code=422,
-            detail="Only name, email, phone number, gender, date of birth, and profile image can be changed.",
-        )
-
-    customer_file = PROJECT_FOLDER / "data" / "customer_data.json"
-    try:
-        with open(customer_file, "r", encoding="utf-8") as file:
-            document = json.load(file)
-    except (FileNotFoundError, json.JSONDecodeError) as exc:
-        logger.error("Customer lookup data is unavailable: %s", customer_file)
-        raise HTTPException(
-            status_code=503,
-            detail="Customer lookup is temporarily unavailable.",
-        ) from exc
-
-    records = customer_records(document)
-    if records is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Customer lookup data has an unsupported format.",
-        )
-
-    record = verified_customer(records, request.query, request.dob)
-    if record is None:
-        return {"found": False, "customer": None}
-
-    updates = {}
-    for field, raw_value in request.updates.items():
-        value = raw_value.strip()
-        if field == "name":
-            if not value or len(value) > 100:
-                raise HTTPException(status_code=422, detail="Enter a name up to 100 characters.")
-        elif field == "email":
-            if len(value) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
-                raise HTTPException(status_code=422, detail="Enter a valid email address.")
-            value = value.lower()
-        elif field == "phone_number":
-            digits = normalize_phone(value)
-            if not 7 <= len(digits) <= 15:
-                raise HTTPException(status_code=422, detail="Enter a valid phone number.")
-        elif field == "gender":
-            if not value or len(value) > 32:
-                raise HTTPException(status_code=422, detail="Enter a valid gender value.")
-        elif field == "dob":
-            normalized_dob = normalize_customer_dob(value)
-            if normalized_dob is None or date.fromisoformat(normalized_dob) > date.today():
-                raise HTTPException(status_code=422, detail="Enter a valid date of birth.")
-            value = normalized_dob
-        elif field == "profile_image" and value:
-            image_url = urlsplit(value)
-            if (
-                image_url.scheme != "https"
-                or not image_url.hostname
-                or image_url.username is not None
-                or image_url.password is not None
-            ):
-                raise HTTPException(status_code=422, detail="Profile image must be an HTTPS URL.")
-        updates[field] = value
-
-    field_names = {
-        "phone_number": "phone_number" if "phone_number" in record else "phone",
-        "profile_image": "profile_image" if "profile_image" in record else "image",
-    }
-    for field, value in updates.items():
-        record[field_names.get(field, field)] = value
-
-    temporary_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=str(customer_file.parent),
-            prefix=".customer_data.",
-            suffix=".tmp",
-            delete=False,
-        ) as temporary_file:
-            temporary_path = temporary_file.name
-            json.dump(document, temporary_file, ensure_ascii=False, indent=4)
-            temporary_file.write("\n")
-            temporary_file.flush()
-            os.fsync(temporary_file.fileno())
-        os.replace(temporary_path, customer_file)
-    except OSError as exc:
-        logger.exception("Could not save customer profile updates.")
-        raise HTTPException(
-            status_code=500,
-            detail="Customer profile changes could not be saved.",
-        ) from exc
-    finally:
-        if temporary_path and os.path.exists(temporary_path):
-            os.unlink(temporary_path)
-
-    return {"found": True, "customer": customer_profile(record)}
 
 
 # Serve frontend static files (HTML, CSS, JS) - mounted AFTER API routes
