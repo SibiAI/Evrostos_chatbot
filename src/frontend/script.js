@@ -2,6 +2,7 @@ const launcher = document.getElementById("chat-launcher");
 const overlay = document.getElementById("chat-overlay");
 const closeButton = document.getElementById("close-chat");
 const minimizeButton = document.getElementById("minimize-chat");
+const expandButton = document.getElementById("expand-chat");
 const backButton = document.getElementById("demo-back");
 const chatForm = document.getElementById("chat-form");
 const userInput = document.getElementById("user-input");
@@ -142,6 +143,22 @@ function closeAndResetChat() {
 launcher.addEventListener("click", () => setChatOpen(true));
 closeButton.addEventListener("click", closeAndResetChat);
 minimizeButton.addEventListener("click", () => setChatOpen(false));
+
+const desktopLayout = window.matchMedia("(min-width: 601px)");
+function setExpanded(isExpanded) {
+    const shouldExpand = isExpanded && desktopLayout.matches;
+    overlay.classList.toggle("expanded", shouldExpand);
+    expandButton.setAttribute("aria-label", shouldExpand ? "Collapse chat" : "Expand chat");
+    expandButton.setAttribute("title", shouldExpand ? "Collapse chat" : "Expand chat");
+    expandButton.setAttribute("aria-pressed", String(shouldExpand));
+}
+
+expandButton.addEventListener("click", () => {
+    setExpanded(!overlay.classList.contains("expanded"));
+});
+desktopLayout.addEventListener("change", (event) => {
+    if (!event.matches) setExpanded(false);
+});
 
 overlay.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
@@ -293,6 +310,22 @@ function appendSourceLink(content, sources) {
     }
 }
 
+function isSmallTalk(question) {
+    const normalized = question
+        .trim()
+        .toLowerCase()
+        .replace(/[.!?]+$/, "")
+        .replace(/\s+/g, " ");
+    return /^(?:hi|hello|hey)(?:\s+(?:there|evie))?$|^(?:good morning|good afternoon|good evening|cool|nice|great|awesome|thanks?(?: a lot| so much)?|thank you(?: so much)?|thx|appreciate it|are you (?:an? )?ai(?: assistant)?|who are you|what is your name|what's your name|how are you|how's it going)$/.test(normalized);
+}
+
+function isServiceRelatedAnswer(question, answer) {
+    if (isSmallTalk(question)) return false;
+    const serviceTerms = /\b(?:remote patient monitoring|rpm|skilled nursing(?: facility| facilities)?|snf|revenue cycle(?: management)?|rcm|billing|claims?|software development|software solutions|ehr(?: integration| integrations)?|integrations?)\b/i;
+    const serviceIntent = /\b(?:what do you offer|what does evrostos do|how can you help|how does evrostos help)\b|\b(?:what|which|tell me about|describe|explain)\b.{0,40}\b(?:services?|solutions?)\b/i;
+    return serviceTerms.test(question) || serviceTerms.test(answer) || serviceIntent.test(question);
+}
+
 function createFeedbackBar(messageId) {
     const feedbackBar = document.createElement("div");
     feedbackBar.className = "feedback-bar";
@@ -343,20 +376,16 @@ function createFeedbackBar(messageId) {
     return feedbackBar;
 }
 
-function appendScheduleButton(content) {
-    const actions = document.createElement("div");
-    actions.className = "answer-actions";
+function createScheduleButton() {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "schedule-demo";
     button.textContent = "Schedule a demo";
     button.addEventListener("click", openDemoView);
-    actions.appendChild(button);
-    content.appendChild(actions);
-    return actions;
+    return button;
 }
 
-function appendAssistantMessage(messageId, sources) {
+function appendAssistantMessage(messageId, sources, question) {
     const message = document.createElement("div");
     message.className = "message bot-message";
     const content = document.createElement("div");
@@ -364,14 +393,16 @@ function appendAssistantMessage(messageId, sources) {
     const bubble = document.createElement("div");
     bubble.className = "message-bubble";
     content.appendChild(bubble);
+    if (!isSmallTalk(question)) appendSourceLink(content, sources);
+    const actions = document.createElement("div");
+    actions.className = "answer-actions";
+    if (messageId) actions.appendChild(createFeedbackBar(messageId));
+    content.appendChild(actions);
     message.appendChild(content);
     chatBox.appendChild(message);
 
-    appendSourceLink(content, sources);
-    const actions = appendScheduleButton(content);
-    if (messageId) actions.appendChild(createFeedbackBar(messageId));
     scrollToLatest(true);
-    return { bubble, message };
+    return { bubble, message, actions };
 }
 
 function appendRetryMessage(question) {
@@ -599,7 +630,7 @@ async function sendQuestion(question, options = {}) {
             if (data.type === "meta") {
                 chatSessionId = data.session_id || chatSessionId;
                 if (chatSessionId) sessionStorage.setItem("evrostos-chat-session", chatSessionId);
-                assistantMessage = appendAssistantMessage(data.message_id, data.sources);
+                assistantMessage = appendAssistantMessage(data.message_id, data.sources, cleanedQuestion);
             } else if (data.type === "delta" && assistantMessage) {
                 answerText += data.text;
                 assistantMessage.bubble.replaceChildren(renderMarkdown(answerText));
@@ -624,6 +655,11 @@ async function sendQuestion(question, options = {}) {
         }
         if (answerText.trim() === "The assistant is temporarily unavailable. Please try again shortly.") {
             throw new Error("The assistant is temporarily unavailable.");
+        }
+        if (isServiceRelatedAnswer(cleanedQuestion, answerText)) {
+            chatBox.querySelectorAll(".answer-actions > .schedule-demo").forEach((button) => button.remove());
+            assistantMessage.actions.insertBefore(createScheduleButton(), assistantMessage.actions.firstChild);
+            scrollToLatest();
         }
     } catch {
         if (requestGeneration === chatGeneration) {

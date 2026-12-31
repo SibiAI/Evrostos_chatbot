@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=evie-redesign-1">
+    <link rel="stylesheet" href="style.css?v=evie-readability-2">
 </head>
 <body>
     <button id="chat-launcher" class="chat-launcher" type="button"
@@ -33,6 +33,13 @@
                 <button id="minimize-chat" class="header-button" type="button"
                         aria-label="Minimize chat">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+                </button>
+                <button id="expand-chat" class="header-button expand-button" type="button"
+                        aria-label="Expand chat" aria-controls="chat-overlay" aria-pressed="false"
+                        title="Expand chat">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M14 4h6v6M20 4l-7 7M10 20H4v-6m0 6 7-7"/>
+                    </svg>
                 </button>
                 <button id="close-chat" class="header-button" type="button"
                         aria-label="Close chat">
@@ -130,6 +137,6 @@
             </form>
         </footer>
     </section>
-    <script src="script.js?v=evie-redesign-1"></script>
+    <script src="script.js?v=evie-readability-2"></script>
 </body>
 </html>

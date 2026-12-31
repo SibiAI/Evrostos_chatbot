@@ -47,7 +47,7 @@ button:disabled { cursor: not-allowed; }
     background: var(--blue);
     color: var(--white);
     box-shadow: 0 8px 24px rgba(15, 39, 64, .24);
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 600;
     transition: background-color 160ms ease, transform 160ms ease;
 }
@@ -90,6 +90,13 @@ button:disabled { cursor: not-allowed; }
     transform: translateY(0);
     visibility: visible;
 }
+.chat-overlay.expanded {
+    width: min(720px, calc(100vw - 32px));
+    height: min(85vh, calc(100vh - 32px));
+    height: min(85dvh, calc(100dvh - 32px));
+    min-height: min(420px, 85vh);
+    min-height: min(420px, 85dvh);
+}
 
 .chat-header {
     min-height: 70px;
@@ -105,14 +112,14 @@ button:disabled { cursor: not-allowed; }
 .brand-copy h1 {
     margin: 0;
     color: var(--text);
-    font-size: 18px;
+    font-size: 20px;
     font-weight: 600;
     line-height: 1.3;
 }
 .brand-copy p {
     margin: 2px 0 0;
     color: var(--muted);
-    font-size: 11px;
+    font-size: 14px;
     line-height: 1.35;
 }
 .header-actions { display: flex; gap: 8px; }
@@ -127,6 +134,7 @@ button:disabled { cursor: not-allowed; }
     color: var(--text);
 }
 .header-button:hover { background: var(--answer); }
+.expand-button[aria-pressed="true"] svg { transform: rotate(180deg); }
 .header-button svg {
     width: 18px;
     height: 18px;
@@ -190,7 +198,7 @@ button:disabled { cursor: not-allowed; }
     background: var(--white);
     color: var(--text);
     text-align: left;
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 500;
     line-height: 1.45;
     transition: background-color 140ms ease, border-color 140ms ease;
@@ -207,7 +215,7 @@ button:disabled { cursor: not-allowed; }
     padding: 10px 16px;
     background: var(--blue);
     color: var(--white);
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 600;
     text-align: center;
     transition: background-color 140ms ease;
@@ -241,8 +249,8 @@ button:disabled { cursor: not-allowed; }
     border-radius: 16px;
     padding: 10px 13px;
     overflow-wrap: anywhere;
-    font-size: 12px;
-    line-height: 1.65;
+    font-size: 16px;
+    line-height: 1.5;
 }
 .user-message .message-bubble {
     border-bottom-right-radius: 5px;
@@ -274,11 +282,11 @@ button:disabled { cursor: not-allowed; }
 .answer-source { margin-top: 2px; }
 .answer-source a {
     color: var(--blue-hover);
-    font-size: 11px;
+    font-size: 13px;
     text-underline-offset: 2px;
 }
 .answer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
-.answer-actions .schedule-demo { min-height: 34px; padding: 7px 11px; font-size: 11px; }
+.answer-actions .schedule-demo { min-height: 34px; padding: 7px 11px; font-size: 14px; }
 .feedback-bar { display: flex; align-items: center; gap: 5px; }
 .feedback-btn {
     min-width: 32px;
@@ -341,7 +349,7 @@ button:disabled { cursor: not-allowed; }
     padding: 5px 10px;
     background: var(--white);
     color: var(--danger);
-    font-size: 11px;
+    font-size: 14px;
     font-weight: 600;
 }
 
@@ -360,7 +368,7 @@ button:disabled { cursor: not-allowed; }
     padding: 0;
     background: transparent;
     color: var(--blue-hover);
-    font-size: 11px;
+    font-size: 14px;
     font-weight: 600;
 }
 .back-button svg {
@@ -397,7 +405,8 @@ button:disabled { cursor: not-allowed; }
     padding: 8px 10px;
     background: var(--white);
     color: var(--text);
-    font-size: 12px;
+    font-size: 16px;
+    line-height: 1.5;
 }
 .demo-form textarea { min-height: 74px; resize: vertical; }
 .demo-form input::placeholder, .demo-form textarea::placeholder { color: var(--muted); opacity: 1; }
@@ -433,7 +442,7 @@ button:disabled { cursor: not-allowed; }
 .privacy-reminder {
     margin: 0 0 7px;
     color: var(--muted);
-    font-size: 10px;
+    font-size: 13px;
     line-height: 1.45;
     text-align: center;
 }
@@ -460,7 +469,7 @@ button:disabled { cursor: not-allowed; }
     padding: 8px 0 5px;
     background: transparent;
     color: var(--text);
-    font-size: 12px;
+    font-size: 16px;
     line-height: 1.5;
 }
 #user-input::placeholder { color: var(--muted); opacity: 1; }
@@ -521,10 +530,17 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
         box-shadow: none;
         transform: none;
     }
+    .chat-overlay.expanded {
+        width: 100%;
+        height: 100vh;
+        height: 100dvh;
+        min-height: 0;
+    }
     .chat-overlay.active {
         transform: none;
     }
     .chat-header { min-height: 66px; padding: 10px 14px; }
+    .expand-button { display: none; }
     .welcome-section { padding: 20px 18px; }
     .welcome-section h2 { font-size: 22px; }
     .chat-box { padding: 14px 12px; }
