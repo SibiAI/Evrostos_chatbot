@@ -35,6 +35,12 @@ Required:
 - `CORS_ORIGINS`: comma-separated exact HTTPS origins.
 - `TRUSTED_HOSTS`: comma-separated application hosts.
 - `ANALYTICS_TOKEN`: long random token for `/analytics` and session-message access.
+- `SMTP_HOST`: SMTP server hostname.
+- `SMTP_PORT`: SMTP port, usually `587` or `465`.
+- `SMTP_USERNAME`: SMTP login username.
+- `SMTP_PASSWORD`: SMTP login password or application password.
+- `SMTP_FROM_EMAIL`: sender address shown on contact emails.
+- `CONTACT_RECIPIENT_EMAIL`: destination address, default `info@evrostoshealth.com`.
 
 Recommended:
 
